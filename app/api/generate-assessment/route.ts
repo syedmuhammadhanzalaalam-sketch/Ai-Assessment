@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
 
-const client = new OpenAI({
-  baseURL: 'https://integrate.api.nvidia.com/v1',
-  apiKey: process.env.NVIDIA_API_KEY,
-});
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export const NVIDIA_MODELS: Record<string, { name: string; description: string; icon: string; strength: string }> = {
   'meta/llama-3.3-70b-instruct': {
@@ -41,6 +39,20 @@ export const NVIDIA_MODELS: Record<string, { name: string; description: string; 
 
 export async function POST(req: NextRequest) {
   try {
+    const apiKey = process.env.NVIDIA_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: 'NVIDIA API key not configured. Please add NVIDIA_API_KEY to your environment variables.' },
+        { status: 500 }
+      );
+    }
+
+    // Initialize client inside the handler so env vars are always loaded
+    const client = new OpenAI({
+      baseURL: 'https://integrate.api.nvidia.com/v1',
+      apiKey,
+    });
+
     const body = await req.json();
     const {
       subject, topic, gradeLevel, difficulty,
@@ -52,9 +64,9 @@ export async function POST(req: NextRequest) {
     const selectedModel = model || 'meta/llama-3.3-70b-instruct';
     const questionTypesStr = Array.isArray(questionTypes) ? questionTypes.join(', ') : questionTypes;
 
-    const systemPrompt = `You are an expert educational assessment creator and curriculum designer with deep expertise in pedagogy, cognitive science, and educational psychology. You create professional, rigorous, pedagogically sound assessments that accurately measure student learning and help identify gaps.
+    const systemPrompt = `You are an expert educational assessment creator and curriculum designer with deep expertise in pedagogy, cognitive science, and educational psychology. You create professional, rigorous, pedagogically sound assessments that accurately measure student learning.
 
-ALWAYS respond with valid JSON only. No markdown, no code blocks, no extra text — pure JSON.`;
+CRITICAL: Always respond with valid JSON only. No markdown code blocks, no backticks, no extra text — pure raw JSON starting with { and ending with }.`;
 
     const userPrompt = `Create a comprehensive educational assessment with these specifications:
 
@@ -69,7 +81,7 @@ ${timeLimit ? `TIME LIMIT: ${timeLimit} minutes` : ''}
 ${learningObjectives ? `LEARNING OBJECTIVES: ${learningObjectives}` : ''}
 ${additionalContext ? `ADDITIONAL CONTEXT: ${additionalContext}` : ''}
 
-Return ONLY valid JSON with this exact structure:
+Return ONLY valid JSON with this exact structure (no markdown, no backticks):
 {
   "title": "Assessment title",
   "subject": "${subject}",
@@ -114,7 +126,7 @@ Return ONLY valid JSON with this exact structure:
   "answerKey": {
     "q1": {"answer": "B", "explanation": "Full explanation"}
   },
-  "teacherNotes": "Important notes for the teacher administering this assessment",
+  "teacherNotes": "Important notes for the teacher",
   "differentiationSuggestions": {
     "advanced": "Extensions for advanced learners",
     "struggling": "Scaffolds for struggling students",
@@ -139,8 +151,13 @@ Return ONLY valid JSON with this exact structure:
     });
 
     const content = completion.choices[0]?.message?.content || '';
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('No valid JSON in response');
+    
+    // Strip markdown code blocks if model wraps in them
+    const cleaned = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      throw new Error(`Model returned invalid JSON. Raw response: ${content.substring(0, 200)}`);
+    }
 
     const assessment = JSON.parse(jsonMatch[0]);
 
@@ -151,8 +168,12 @@ Return ONLY valid JSON with this exact structure:
       modelInfo: NVIDIA_MODELS[selectedModel],
       usage: completion.usage,
     });
+
   } catch (error: any) {
-    console.error('Error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    console.error('Assessment generation error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Failed to generate assessment' },
+      { status: 500 }
+    );
   }
 }

@@ -1,38 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server';
 import OpenAI from 'openai';
 
-const client = new OpenAI({
-  baseURL: 'https://integrate.api.nvidia.com/v1',
-  apiKey: process.env.NVIDIA_API_KEY,
-});
+export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
-    const { problem, subject, gradeLevel, model, showSteps } = await req.json();
+    const apiKey = process.env.NVIDIA_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: 'NVIDIA API key not configured.' },
+        { status: 500 }
+      );
+    }
 
+    const client = new OpenAI({
+      baseURL: 'https://integrate.api.nvidia.com/v1',
+      apiKey,
+    });
+
+    const { problem, subject, gradeLevel, model } = await req.json();
     const selectedModel = model || 'meta/llama-3.3-70b-instruct';
 
-    const systemPrompt = `You are an expert tutor and problem-solving specialist. You break down complex problems step-by-step, explain concepts clearly, and help students understand not just the answer but the WHY behind it. You identify common misconceptions and provide strategies to avoid them.
+    const systemPrompt = `You are an expert tutor and problem-solving specialist. Break down problems step-by-step with clear explanations. Help students understand the WHY behind every step.
 
-ALWAYS respond with valid JSON only. No markdown, no extra text.`;
+CRITICAL: Always respond with valid JSON only. No markdown, no backticks — pure raw JSON.`;
 
     const userPrompt = `Solve this ${subject || 'academic'} problem for a ${gradeLevel || 'student'} and provide a comprehensive solution:
 
 PROBLEM: ${problem}
 
-Return ONLY valid JSON:
+Return ONLY valid JSON (no markdown, no backticks):
 {
-  "problem": "${problem}",
+  "problem": "${problem.replace(/"/g, "'")}",
   "subject": "${subject || 'General'}",
   "finalAnswer": "The complete final answer",
-  "difficulty": "easy|medium|hard",
+  "difficulty": "medium",
   "estimatedTime": 5,
   "steps": [
     {
       "stepNumber": 1,
       "title": "Step title",
-      "explanation": "What we're doing and why",
-      "calculation": "The actual work/calculation",
+      "explanation": "What we are doing and why",
+      "calculation": "The actual work or calculation",
       "result": "Result of this step",
       "tip": "Helpful tip for this step"
     }
@@ -71,12 +81,13 @@ Return ONLY valid JSON:
     });
 
     const content = completion.choices[0]?.message?.content || '';
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    const cleaned = content.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error('No valid JSON in response');
 
     const solution = JSON.parse(jsonMatch[0]);
-
     return NextResponse.json({ success: true, solution, model: selectedModel });
+
   } catch (error: any) {
     console.error('Solve error:', error);
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
